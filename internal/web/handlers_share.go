@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"teledrive/internal/crypto"
 )
 
 func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
@@ -140,6 +141,11 @@ func (s *Server) handleShareUnlock(w http.ResponseWriter, r *http.Request) {
 	share, err := s.db.GetShareLink(token)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+
+	if share.ExpiresAt != nil && time.Now().After(*share.ExpiresAt) {
+		http.Error(w, "This share link has expired", http.StatusGone)
 		return
 	}
 
@@ -369,15 +375,19 @@ func (s *Server) handleShareFolderFileDownload(w http.ResponseWriter, r *http.Re
 
 func (s *Server) isTokenUnlocked(r *http.Request, token string) bool {
 	cookie, err := r.Cookie(fmt.Sprintf("td_unlocked_%s", token))
-	return err == nil && cookie.Value == "1"
+	if err != nil {
+		return false
+	}
+	return crypto.ValidateShareUnlockToken(cookie.Value, token, s.cfg.SecretKey)
 }
 
 func (s *Server) setTokenUnlocked(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     fmt.Sprintf("td_unlocked_%s", token),
-		Value:    "1",
+		Value:    crypto.GenerateShareUnlockToken(token, s.cfg.SecretKey, 24*time.Hour),
 		Path:     fmt.Sprintf("/s/%s", token),
 		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
 		MaxAge:   86400, // 24 hours
 	})
 }

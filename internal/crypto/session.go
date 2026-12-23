@@ -59,3 +59,47 @@ func ValidateSessionToken(token, secretKey string) bool {
 
 	return hmac.Equal(sigBytes, expectedSig)
 }
+
+// GenerateShareUnlockToken creates an HMAC-SHA256 signed token bound to a specific share token.
+// The format is: <expiry_unix>.<signature_hex>
+func GenerateShareUnlockToken(shareToken, secretKey string, duration time.Duration) string {
+	expiry := time.Now().Add(duration).Unix()
+	expiryStr := strconv.FormatInt(expiry, 10)
+	payload := "share_unlock:" + shareToken + "." + expiryStr
+
+	mac := hmac.New(sha256.New, []byte(secretKey))
+	mac.Write([]byte(payload))
+	sig := hex.EncodeToString(mac.Sum(nil))
+
+	return fmt.Sprintf("%s.%s", expiryStr, sig)
+}
+
+// ValidateShareUnlockToken verifies the HMAC-SHA256 signature, share token binding, and expiry.
+func ValidateShareUnlockToken(cookieVal, shareToken, secretKey string) bool {
+	if cookieVal == "" || shareToken == "" || secretKey == "" {
+		return false
+	}
+
+	parts := strings.Split(cookieVal, ".")
+	if len(parts) != 2 {
+		return false
+	}
+
+	expiryStr, sigHex := parts[0], parts[1]
+	expiry, err := strconv.ParseInt(expiryStr, 10, 64)
+	if err != nil || time.Now().Unix() > expiry {
+		return false
+	}
+
+	sigBytes, err := hex.DecodeString(sigHex)
+	if err != nil {
+		return false
+	}
+
+	payload := "share_unlock:" + shareToken + "." + expiryStr
+	mac := hmac.New(sha256.New, []byte(secretKey))
+	mac.Write([]byte(payload))
+	expectedSig := mac.Sum(nil)
+
+	return hmac.Equal(sigBytes, expectedSig)
+}
