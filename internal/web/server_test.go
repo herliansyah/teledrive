@@ -617,8 +617,8 @@ func TestWebServer_ChangelogAndSystemUpdateAPI(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&changelogData); err != nil {
 		t.Fatalf("Failed to parse changelog response: %v", err)
 	}
-	if changelogData["version"] != "1.6.0" {
-		t.Errorf("Expected version 1.6.0, got %v", changelogData["version"])
+	if changelogData["version"] != "1.7.0" {
+		t.Errorf("Expected version 1.7.0, got %v", changelogData["version"])
 	}
 
 	if content, ok := changelogData["content"].(string); !ok || content == "" {

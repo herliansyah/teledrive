@@ -6,6 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.0] - 2026-12-23
+
+### Security
+- **Signed Share Unlock Cookies**:
+  - Signed `td_unlocked_<token>` cookies with HMAC-SHA256 bound to the share token, expiry, and a dedicated `"share_unlock:"` domain prefix, verified server-side with `hmac.Equal`.
+  - Set `SameSite=Lax` on share unlock cookies and rejected expired links in `handleShareUnlock`.
+  - Removed unused `unlockedMu`/`unlockedTokens` fields and added regression tests covering forged cookies, admin session replay, expired tokens, valid unlock flow, and cross-share cookie replay (#9).
+  - Reported by Ugur Celik (uc.surf Security).
+
+### Added
+- **Project Sponsorship Links**:
+  - Added Saweria sponsorship links (`https://saweria.co/herliansyah26`) across GitHub (`.github/FUNDING.yml`), README, Web UI sidebar footer and help modal, and CLI version/help outputs (#8).
+  - Added `package-lock.json` for reproducible dependency resolution.
+  - Documented Project Sponsorship canonical term in `CONTEXT.md`.
+
+---
+
 ## [1.6.0] - 2026-09-21
 
 ### Added
