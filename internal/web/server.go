@@ -33,10 +33,6 @@ type Server struct {
 	// Concurrency safety for hot-restore and snapshot operations
 	dbMu       sync.RWMutex
 	snapshotMu sync.Mutex
-
-	// In-memory unlock cache for password-protected share tokens
-	unlockedMu     sync.RWMutex
-	unlockedTokens map[string]time.Time
 }
 
 func NewServer(cfg *app.Config, database *db.DB, tgManager *telegram.ClientManager) (*Server, error) {
@@ -46,13 +42,12 @@ func NewServer(cfg *app.Config, database *db.DB, tgManager *telegram.ClientManag
 	}
 
 	s := &Server{
-		cfg:            cfg,
-		db:             database,
-		tg:             tgManager,
-		limiter:        telegram.NewSafeLimiter(),
-		mux:            http.NewServeMux(),
-		templates:      tmpl,
-		unlockedTokens: make(map[string]time.Time),
+		cfg:       cfg,
+		db:        database,
+		tg:        tgManager,
+		limiter:   telegram.NewSafeLimiter(),
+		mux:       http.NewServeMux(),
+		templates: tmpl,
 	}
 
 	s.routes()

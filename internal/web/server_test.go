@@ -726,6 +726,144 @@ func TestTelegramSessionStatusAndDisconnect(t *testing.T) {
 	}
 }
 
+func TestWebServer_ShareUnlockCookieSigned(t *testing.T) {
+	tempDir := t.TempDir()
+	dbPath := filepath.Join(tempDir, "test.db")
+
+	database, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open db failed: %v", err)
+	}
+	defer database.Close()
+
+	cfg := &app.Config{
+		Port:          "8080",
+		DBPath:        dbPath,
+		SecretKey:     "test-secret-key-32b",
+		AdminPassword: "supersecretpassword",
+	}
+
+	server, err := NewServer(cfg, database, nil)
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	authCookie := &http.Cookie{
+		Name:  "teledrive_session",
+		Value: crypto.GenerateSessionToken(cfg.SecretKey, 1*time.Hour),
+	}
+
+	// Create two folders and password-protected share links for each
+	folderA, err := database.CreateFolder("SecretFolderA", nil)
+	if err != nil {
+		t.Fatalf("CreateFolder A failed: %v", err)
+	}
+	folderB, err := database.CreateFolder("SecretFolderB", nil)
+	if err != nil {
+		t.Fatalf("CreateFolder B failed: %v", err)
+	}
+
+	createShare := func(folderID, password string) string {
+		payload, _ := json.Marshal(map[string]any{"folder_id": folderID, "password": password})
+		req := httptest.NewRequest("POST", "/api/share", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(authCookie)
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("Expected 201 Created for share, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var res map[string]string
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		return res["token"]
+	}
+
+	tokenA := createShare(folderA.ID, "passA")
+	tokenB := createShare(folderB.ID, "passB")
+	cookieNameA := "td_unlocked_" + tokenA
+
+	// 1. No cookie -> 403
+	req := httptest.NewRequest("GET", "/s/"+tokenA+"/contents", nil)
+	rec := httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 without cookie, got %d", rec.Code)
+	}
+
+	// 2. Forged literal cookie "=1" -> 403
+	req = httptest.NewRequest("GET", "/s/"+tokenA+"/contents", nil)
+	req.AddCookie(&http.Cookie{Name: cookieNameA, Value: "1"})
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 with forged '=1' cookie, got %d", rec.Code)
+	}
+
+	// 3. Valid admin session token replayed as share unlock cookie -> 403 (domain separation)
+	req = httptest.NewRequest("GET", "/s/"+tokenA+"/contents", nil)
+	req.AddCookie(&http.Cookie{Name: cookieNameA, Value: authCookie.Value})
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 with admin session token replayed as unlock cookie, got %d", rec.Code)
+	}
+
+	// 4. Expired signed unlock token -> 403
+	expiredVal := crypto.GenerateShareUnlockToken(tokenA, cfg.SecretKey, -1*time.Minute)
+	req = httptest.NewRequest("GET", "/s/"+tokenA+"/contents", nil)
+	req.AddCookie(&http.Cookie{Name: cookieNameA, Value: expiredVal})
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 with expired unlock cookie, got %d", rec.Code)
+	}
+
+	// 5. Unlock share A with valid password -> sets signed HttpOnly SameSite=Lax cookie
+	form := url.Values{"password": {"passA"}}
+	req = httptest.NewRequest("POST", "/s/"+tokenA+"/unlock", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("Expected 303 redirect after unlock, got %d", rec.Code)
+	}
+
+	var unlockCookieA *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == cookieNameA {
+			unlockCookieA = c
+			break
+		}
+	}
+	if unlockCookieA == nil {
+		t.Fatalf("Expected unlock cookie %s to be set", cookieNameA)
+	}
+	if unlockCookieA.Value == "1" || !crypto.ValidateShareUnlockToken(unlockCookieA.Value, tokenA, cfg.SecretKey) {
+		t.Fatalf("Expected signed unlock cookie value, got %q", unlockCookieA.Value)
+	}
+	if !unlockCookieA.HttpOnly || unlockCookieA.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("Expected HttpOnly and SameSite=Lax, got HttpOnly=%v SameSite=%v", unlockCookieA.HttpOnly, unlockCookieA.SameSite)
+	}
+
+	// 6. Valid unlock cookie for share A -> 200 OK
+	req = httptest.NewRequest("GET", "/s/"+tokenA+"/contents", nil)
+	req.AddCookie(unlockCookieA)
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK with valid unlock cookie, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Replaying share A's unlock cookie on share B -> 403 (token binding)
+	req = httptest.NewRequest("GET", "/s/"+tokenB+"/contents", nil)
+	req.AddCookie(&http.Cookie{Name: "td_unlocked_" + tokenB, Value: unlockCookieA.Value})
+	rec = httptest.NewRecorder()
+	server.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 when replaying share A cookie on share B, got %d", rec.Code)
+	}
+}
+
 
 
 
